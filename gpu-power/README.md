@@ -62,13 +62,15 @@ rendering on the Radeon after `radeon-on` has not been tried.
 
 ## Automatic Radeon power
 
-`amdgpu-auto-power.sh` was not run on a MacBook. Its build passed once, in a Fedora 44 ARM container with kernel
-7.1.3, in about 5 minutes on 2 cores.
+Tested on one MacBookPro14,3 (Fedora 45, kernel 7.3.11): the Radeon suspends to `DynOff` at idle, wakes on
+`DRI_PRIME=1`, returns to `suspended` ~5 seconds after the program exits (5/5 cycles tested), and survives
+`systemctl suspend`/wake.
 
 [automatic-radeon-power.md](automatic-radeon-power.md) has the full steps, the tests and the way back.
 
-The script builds the kernel's own `amdgpu` driver with one block added to `amdgpu_device.c`, and installs it for
-the running kernel:
+The script builds the kernel's own `amdgpu` driver with two changes:
+
+1. In `amdgpu_device.c`, sets `AMD_IS_PX` when `apple_gmux` is present and the Radeon is not the boot GPU:
 
 ```c
 	/* Apple gmux has no ATPX. vga_switcheroo cuts the power of this GPU through gmux. */
@@ -80,6 +82,16 @@ the running kernel:
 		dev_info(adev->dev, "gmux controls the power of this GPU\n");
 	}
 ```
+
+2. In `amdgpu_drv.c` (`amdgpu_pmops_runtime_resume`), waits up to 1 s for `pci_device_is_present()` after gmux
+   restores power (on MacBookPro14,3, the Radeon takes ~100 ms to reappear on PCIe after gmux switches power on).
+
+`install` also adds two kernel parameters for the patched kernel via `grubby` (and `remove` removes them):
+
+- `video=eDP-2:d`: disables the Radeon's phantom `eDP-2` connector while Intel drives `eDP-1`, so GNOME picks Intel as
+  the primary GPU and `amdgpu` is allowed to runtime-suspend.
+- `amdgpu.ip_block_mask=0xffffff7f`: disables `uvd_v6_0` (hardware video decode on the Radeon, which hangs on D3cold
+  resume; Intel HD 630 handles video decode).
 
 The stock driver sets `AMD_IS_PX` only on laptops with the ACPI method `ATPX`. With the flag set, the driver
 registers with `vga_switcheroo` for driver power control. The kernel then calls gmux to cut the Radeon's power 5
@@ -109,15 +121,13 @@ A program runs on the Radeon when it starts with `DRI_PRIME=1`, or when its `.de
 With this driver the `ON` and `OFF` commands of `vga_switcheroo` do nothing for the Radeon. `amd-dgpu-off.service`,
 `gpu-select radeon-on` and `gpu-select radeon-off` then have no effect.
 
-Not known:
+Not known / limits:
 
-- The driver stays awake while one of its connectors reports `connected`. If it reports the built-in screen as
-  connected while Intel drives it, the Radeon never suspends. `grep . /sys/class/drm/card*-*/status` shows the
-  connectors.
 - A display that is plugged in while the Radeon is suspended is not detected. gmux gets the hotplug signal, and
   `apple-gmux` does not wake the Radeon for it.
-- The Radeon's HDMI sound device can hold the Radeon awake.
-- System sleep with the Radeon suspended.
+- Hardware video decode on the Radeon (`uvd_v6_0`) is disabled via `amdgpu.ip_block_mask=0xffffff7f` because it fails
+  to resume from D3cold. Intel HD 630 still provides hardware video decode.
+- The Radeon's HDMI sound device can hold the Radeon awake if opened.
 
 `amdgpu.runpm=0` on the kernel command line turns the automatic power off for one boot.
 `sudo bash gpu-power/amdgpu-auto-power.sh remove` puts Fedora's driver back. Each kernel update needs a new

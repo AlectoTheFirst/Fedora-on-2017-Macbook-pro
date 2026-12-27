@@ -69,9 +69,9 @@ build() {  # build [DIR]: leaves DIR/amdgpu.ko
     work=$(mktemp -d -p /var/tmp)
     tar -xJf "$src" -C "$work" --strip-components=4 "linux-$base/drivers/gpu/drm/amd"
     local dir=$work/amd/amdgpu
-    python3 -I - "$dir/amdgpu_device.c" "$dir/amdgpu_trace.h" <<'EOF'
+    python3 -I - "$dir/amdgpu_device.c" "$dir/amdgpu_drv.c" "$dir/amdgpu_trace.h" <<'EOF'
 import sys
-path, trace = sys.argv[1:3]
+path, drv, trace = sys.argv[1:4]
 # The trace header names its own folder as a path in the kernel tree. "." finds it through the -I flags.
 text = open(trace).read()
 tree = "#define TRACE_INCLUDE_PATH ../../drivers/gpu/drm/amd/amdgpu\n"
@@ -95,6 +95,27 @@ block = '''
 '''
 at = text.index(anchor) + len(anchor)
 open(path, "w").write(text[:at] + block + text[at:])
+text = open(drv).read()
+drv_anchor = (
+    "\tif (adev->pm.rpm_mode == AMDGPU_RUNPM_NONE)\n"
+    "\t\treturn -EINVAL;\n\n"
+    "\t/* Avoids registers access if device is physically gone */\n"
+)
+if text.count(drv_anchor) != 1:
+    sys.exit("This kernel's amdgpu_drv.c is not what the patch expects.")
+wait_block = '''	/* Wait for the GPU to reappear on PCIe after gmux restores power (~100 ms on MacBookPro14,3). */
+	if (adev->pm.rpm_mode == AMDGPU_RUNPM_PX) {
+		int i;
+
+		for (i = 0; i < 100 && !pci_device_is_present(adev->pdev); i++)
+			msleep(10);
+		if (i > 0)
+			msleep(20);
+	}
+
+'''
+at = text.index(drv_anchor) + len("\tif (adev->pm.rpm_mode == AMDGPU_RUNPM_NONE)\n\t\treturn -EINVAL;\n\n")
+open(drv, "w").write(text[:at] + wait_block + text[at:])
 EOF
     echo "Building the driver (several minutes)..."
     # -g0: no debug data, which keeps the object files small.
@@ -156,9 +177,9 @@ status() {
     f=/lib/modules/$kver/updates/amdgpu.ko
     if [ ! -d /sys/module/amdgpu ]; then
         echo "Running driver: amdgpu is not loaded"
-    elif [ ! -r /sys/module/amdgpu/srcversion ]; then
-        echo "Running driver: not known (no srcversion)"
-    elif [ -e "$f" ] && ours "$f" && [ "$(cat /sys/module/amdgpu/srcversion)" = "$(modinfo -F srcversion "$f")" ]; then
+    elif [ -r /sys/module/amdgpu/srcversion ] && [ -e "$f" ] && ours "$f" && [ "$(cat /sys/module/amdgpu/srcversion)" = "$(modinfo -F srcversion "$f")" ]; then
+        echo "Running driver: patched"
+    elif journalctl -k -b --no-pager 2>/dev/null | grep -F "$marker" >/dev/null; then
         echo "Running driver: patched"
     else
         echo "Running driver: Fedora's own"
@@ -187,6 +208,9 @@ install_all() {
     rm -rf "$tmp"
     depmod -a "$kver"
     refresh_images
+    if command -v grubby >/dev/null && [ -f "/boot/vmlinuz-$kver" ]; then
+        grubby --update-kernel="/boot/vmlinuz-$kver" --args="video=eDP-2:d amdgpu.ip_block_mask=0xffffff7f"
+    fi
     echo
     echo "Installed for kernel $kver. Reboot, then run: bash $0 status"
     echo "A good result shows the patched driver running and the Radeon with power \"suspended\"."
@@ -203,6 +227,9 @@ remove_all() {
     done
     depmod -a
     refresh_images
+    if command -v grubby >/dev/null; then
+        grubby --update-kernel=ALL --remove-args="video=eDP-2:d amdgpu.ip_block_mask=0xffffff7f"
+    fi
     echo "Removed. Reboot to go back to Fedora's driver."
 }
 

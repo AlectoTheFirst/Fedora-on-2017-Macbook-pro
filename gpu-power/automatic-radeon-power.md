@@ -1,7 +1,7 @@
 # Automatic Radeon power: how-to
 
-For the MacBookPro14,3 with Fedora. The steps were not run on a MacBook. The build of the driver passed once, in a
-Fedora 44 ARM container with kernel 7.1.3.
+For the MacBookPro14,3 with Fedora. Tested on one MacBookPro14,3 (Fedora 45, kernel 7.3.11): runtime suspend to
+`DynOff`, on-demand `DRI_PRIME=1` wake/render/re-suspend (5/5 cycles), and `systemctl suspend`/wake all passed.
 
 ## Result
 
@@ -94,9 +94,9 @@ This test shows if the automatic power can work on this Mac.
    done
    ```
 
-   `0x8086` is the Intel GPU and `0x1002` is the Radeon. With no external display, each `0x1002` line must show
-   `disconnected`. If a `0x1002` line shows `connected`, stop here. The driver does not suspend a GPU that has a
-   connected display.
+   `0x8086` is the Intel GPU and `0x1002` is the Radeon. On MacBookPro14,3, the Radeon's `eDP-2` reports `connected`
+   by default even while Intel drives `eDP-1`; `amdgpu-auto-power.sh install` adds `video=eDP-2:d` so it stays
+   `disconnected`. With no external display, no other `0x1002` connector should report `connected`.
 
 ## Step 4: Build the driver
 
@@ -120,8 +120,9 @@ stop here.
    sudo bash gpu-power/amdgpu-auto-power.sh install
    ```
 
-   The script builds the driver again and puts it in `/lib/modules/<kernel>/updates/`. It then makes again each start
-   image of the kernel that holds `amdgpu`. The last lines must start with `Installed for kernel`.
+   The script builds the driver again, puts it in `/lib/modules/<kernel>/updates/`, rebuilds each start image of the
+   kernel that holds `amdgpu`, and adds `video=eDP-2:d amdgpu.ip_block_mask=0xffffff7f` to that kernel's GRUB entry
+   via `grubby`. The last lines must start with `Installed for kernel`.
 
 2. Start the Mac again. A reboot is sufficient.
 
@@ -239,8 +240,11 @@ each start.
 
 - An external display works only through the Radeon. A display that is connected while the Radeon is suspended is
   not detected.
-- The Radeon's HDMI sound device can hold the Radeon awake.
+- Hardware video decode on the Radeon (`uvd_v6_0`) is disabled (`amdgpu.ip_block_mask=0xffffff7f`) because it hangs on
+  D3cold resume. Intel HD 630 still provides hardware video decode.
+- The Radeon's HDMI sound device can hold the Radeon awake if opened.
 - With the patched driver, `gpu-select radeon-on` and `gpu-select radeon-off` have no effect.
-- A program that starts on the Radeon starts later, because the Radeon must get its power first.
+- A program that starts on the Radeon starts slightly later (~100 ms), because the Radeon must power on and appear on
+  PCIe first.
 - A program that opens each GPU to read its properties gives power to the Radeon. The Radeon suspends again 5
   seconds after the program closes it.
