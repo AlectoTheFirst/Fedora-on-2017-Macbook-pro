@@ -60,6 +60,69 @@ The choice is stored in the firmware, so it persists across reboots until you ch
 at power-on, so shut down completely rather than rebooting. `radeon-on` was tried and the desktop stayed up;
 rendering on the Radeon after `radeon-on` has not been tried.
 
+## Automatic Radeon power
+
+`amdgpu-auto-power.sh` was not run on a MacBook. Its build passed once, in a Fedora 44 ARM container with kernel
+7.1.3, in about 5 minutes on 2 cores.
+
+[automatic-radeon-power.md](automatic-radeon-power.md) has the full steps, the tests and the way back.
+
+The script builds the kernel's own `amdgpu` driver with one block added to `amdgpu_device.c`, and installs it for
+the running kernel:
+
+```c
+	/* Apple gmux has no ATPX. vga_switcheroo cuts the power of this GPU through gmux. */
+	if (apple_gmux_detect(NULL, NULL) &&
+	    !(adev->flags & (AMD_IS_APU | AMD_IS_PX)) &&
+	    !dev_is_removable(&adev->pdev->dev) &&
+	    adev->pdev != vga_default_device()) {
+		adev->flags |= AMD_IS_PX;
+		dev_info(adev->dev, "gmux controls the power of this GPU\n");
+	}
+```
+
+The stock driver sets `AMD_IS_PX` only on laptops with the ACPI method `ATPX`. With the flag set, the driver
+registers with `vga_switcheroo` for driver power control. The kernel then calls gmux to cut the Radeon's power 5
+seconds after the driver goes idle. It gives the power back when a program opens the Radeon. A Radeon that is the
+boot GPU keeps the stock behaviour.
+
+Intel must be the boot GPU. To set it, run `sudo gpu-select intel` and then do a full power-off.
+
+```sh
+bash gpu-power/amdgpu-auto-power.sh build           # test the build only; installs nothing
+sudo bash gpu-power/amdgpu-auto-power.sh install
+```
+
+`install` puts the driver in `/lib/modules/<kernel>/updates/`. It also makes again each start image of the kernel
+that holds `amdgpu`. `dracut` makes the normal image, and `t1stack-ctl` makes the Touch Bar image. After the reboot,
+do these checks:
+
+```sh
+bash gpu-power/amdgpu-auto-power.sh status          # patched driver running, Radeon power "suspended"
+DRI_PRIME=1 glxinfo -B                              # the renderer is the Radeon
+bash gpu-power/amdgpu-auto-power.sh status          # "suspended" again 5 seconds after the program stops
+```
+
+A program runs on the Radeon when it starts with `DRI_PRIME=1`, or when its `.desktop` file has
+`PrefersNonDefaultGPU=true`.
+
+With this driver the `ON` and `OFF` commands of `vga_switcheroo` do nothing for the Radeon. `amd-dgpu-off.service`,
+`gpu-select radeon-on` and `gpu-select radeon-off` then have no effect.
+
+Not known:
+
+- The driver stays awake while one of its connectors reports `connected`. If it reports the built-in screen as
+  connected while Intel drives it, the Radeon never suspends. `grep . /sys/class/drm/card*-*/status` shows the
+  connectors.
+- A display that is plugged in while the Radeon is suspended is not detected. gmux gets the hotplug signal, and
+  `apple-gmux` does not wake the Radeon for it.
+- The Radeon's HDMI sound device can hold the Radeon awake.
+- System sleep with the Radeon suspended.
+
+`amdgpu.runpm=0` on the kernel command line turns the automatic power off for one boot.
+`sudo bash gpu-power/amdgpu-auto-power.sh remove` puts Fedora's driver back. Each kernel update needs a new
+`install`. Until then the new kernel uses Fedora's driver.
+
 ## Not tried: deeper CPU sleep with `pcie_aspm=force`
 
 After the Radeon is off, idle draw on battery was about 12 W (28% brightness). `powertop` showed why it is not
